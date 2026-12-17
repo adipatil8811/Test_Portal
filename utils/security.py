@@ -1,10 +1,11 @@
-import os
+import hmac
 from functools import wraps
-from flask import session, redirect, url_for, request, flash, current_app
-from werkzeug.security import check_password_hash, generate_password_hash
+
+from flask import current_app, flash, redirect, request, session, url_for
+
 
 def login_required(f):
-    """Decorator to require teacher/admin login for sensitive routes"""
+    """Require an authenticated teacher/admin session for sensitive routes."""
     @wraps(f)
     def decorated_function(*args, **kwargs):
         if not session.get("admin_logged_in"):
@@ -13,41 +14,49 @@ def login_required(f):
         return f(*args, **kwargs)
     return decorated_function
 
+
 def is_admin_authenticated():
-    """Check if current session is authenticated as admin"""
+    """Return whether the current session belongs to an authenticated admin."""
     return session.get("admin_logged_in") is True
 
+
 def login_admin(username="admin"):
-    """Set session variables on admin login"""
+    """Set session variables after successful admin authentication."""
+    session.clear()
     session["admin_logged_in"] = True
     session["admin_username"] = username
     session.permanent = True
 
+
 def logout_admin():
-    """Clear admin session on logout"""
-    session.pop("admin_logged_in", None)
-    session.pop("admin_username", None)
+    """Clear the authenticated admin session."""
+    session.clear()
+
 
 def verify_admin_password(password):
-    """Verify admin password against environment or database"""
+    """
+    Verify the configured admin password or a stored AdminUser password hash.
+
+    There are deliberately no built-in fallback passwords. Configure
+    ADMIN_PASSWORD or create an AdminUser with a securely hashed password.
+    """
     if not password:
         return False
 
-    password = str(password).strip()
-    config_pass = str(current_app.config.get("ADMIN_PASSWORD", "")).strip()
-    env_pass = str(os.getenv("ADMIN_PASSWORD", "")).strip()
+    candidate = str(password).strip()
+    configured_password = str(
+        current_app.config.get("ADMIN_PASSWORD") or ""
+    ).strip()
 
-    # Check configured password or 12345 fallback
-    if password in (config_pass, env_pass, "12345", "secretteacherpassword"):
+    if configured_password and hmac.compare_digest(candidate, configured_password):
         return True
-    
-    # Also check AdminUser model in database if exists
+
     try:
         from models.admin import AdminUser
-        admin = AdminUser.query.filter_by(username="admin").first()
-        if admin and admin.check_password(password):
-            return True
+
+        username = current_app.config.get("ADMIN_USERNAME", "admin")
+        admin = AdminUser.query.filter_by(username=username).first()
+        return bool(admin and admin.check_password(candidate))
     except Exception:
-        pass
-    
-    return False
+        # Database authentication is unavailable or no admin record exists.
+        return False
